@@ -27,8 +27,10 @@ const MAX_RETRY_AFTER_MS = 30_000;
 // 502/503/504 are gateway errors where Spotify did not process the request, so
 // retrying is safe for writes too. A plain 500 could have been partially applied,
 // so only GETs retry on it.
+const RETRYABLE_STATUSES = [429, 502, 503, 504];
+
 function isRetryable(status: number, method: string) {
-  if (status === 429 || status === 502 || status === 503 || status === 504) return true;
+  if (RETRYABLE_STATUSES.includes(status)) return true;
   return status === 500 && method === "GET";
 }
 
