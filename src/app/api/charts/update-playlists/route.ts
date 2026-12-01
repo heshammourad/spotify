@@ -6,7 +6,9 @@ import {
   addTrackToPlaylist,
   removePlaylistTracks,
   addTracksInBatches,
+  clearPlaylist,
   getPlaylistTracks,
+  type SpotifyTrack,
 } from "@/lib/spotify";
 
 interface RequestSong {
@@ -54,6 +56,7 @@ export async function POST(request: Request) {
         controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       const log = (message: string) => send({ type: "log", message });
+      let flushPendingTemp: (() => Promise<void>) | null = null;
 
       try {
         log("Starting playlist update execution...");
@@ -67,12 +70,26 @@ export async function POST(request: Request) {
           log(`Temp playlist has ${tempTrackIds.size} existing tracks; new songs will be appended.`);
         } else {
           log(`Clearing out Temp playlist (${TEMP_PLAYLIST_ID})...`);
-          await removePlaylistTracks(session.accessToken, TEMP_PLAYLIST_ID, 0);
+          await clearPlaylist(session.accessToken, TEMP_PLAYLIST_ID);
           log("Temp playlist cleared.");
         }
 
-        // Append tracks to Temp, skipping any already there (or added earlier in this run).
-        const addToTemp = async (trackIds: string[]) => {
+        // Each target playlist is fetched once, then kept in sync locally as we
+        // write to it, instead of re-downloading it for every song.
+        const playlistSnapshots = new Map<string, SpotifyTrack[]>();
+        const getSnapshot = async (playlistId: string) => {
+          let tracks = playlistSnapshots.get(playlistId);
+          if (!tracks) {
+            tracks = await getPlaylistTracks(session.accessToken, playlistId);
+            playlistSnapshots.set(playlistId, tracks);
+          }
+          return tracks;
+        };
+
+        // Queue tracks for Temp, skipping any already there (or queued earlier in this run).
+        // The queue is written in batches by flushTemp() rather than one request per song.
+        const pendingTemp: string[] = [];
+        const addToTemp = (trackIds: string[]) => {
           const toAdd = trackIds.filter((id) => {
             if (tempTrackIds.has(id)) return false;
             tempTrackIds.add(id);
@@ -82,12 +99,19 @@ export async function POST(request: Request) {
           if (skipped > 0) {
             log(`    -> ${skipped} track(s) already in Temp; skipped.`);
           }
+          pendingTemp.push(...toAdd);
+        };
+        const flushTemp = async () => {
+          if (pendingTemp.length === 0) return;
+          const batch = pendingTemp.splice(0, pendingTemp.length);
+          log(`  Adding ${batch.length} track(s) to Temp playlist...`);
           await addTracksInBatches(
             session.accessToken,
             TEMP_PLAYLIST_ID,
-            toAdd.map((id) => `spotify:track:${id}`)
+            batch.map((id) => `spotify:track:${id}`)
           );
         };
+        flushPendingTemp = flushTemp;
 
         // 2. Process each chart
         for (const chart of charts) {
@@ -113,12 +137,13 @@ export async function POST(request: Request) {
                 session.accessToken,
                 song.spotifyId,
                 playlists.top_tens,
-                song.rank - 1
+                song.rank - 1,
+                await getSnapshot(playlists.top_tens)
               );
 
               if (isNewInPlaylist) {
                 log(`    -> New song in top_tens; adding to Temp playlist.`);
-                await addToTemp([song.spotifyId]);
+                addToTemp([song.spotifyId]);
               }
             }
 
@@ -130,12 +155,14 @@ export async function POST(request: Request) {
               const isNewInNumberOnes = await addTrackToPlaylist(
                 session.accessToken,
                 song.spotifyId,
-                playlists.number_ones
+                playlists.number_ones,
+                undefined,
+                await getSnapshot(playlists.number_ones)
               );
 
               if (isNewInNumberOnes) {
                 log(`    -> New in number_ones; adding to Temp playlist.`);
-                await addToTemp([song.spotifyId]);
+                addToTemp([song.spotifyId]);
               }
             }
           }
@@ -147,15 +174,22 @@ export async function POST(request: Request) {
           // Clean up chart (remove tracks starting from index 100)
           if (playlists.top_tens) {
             log(`  Cleaning up top_tens playlist (removing index 100+)...`);
-            const removedTrackIds = await removePlaylistTracks(session.accessToken, playlists.top_tens, 100);
+            const removedTrackIds = await removePlaylistTracks(
+              session.accessToken,
+              playlists.top_tens,
+              100,
+              await getSnapshot(playlists.top_tens)
+            );
 
             if (removedTrackIds.length > 0) {
               log(`    -> Removed ${removedTrackIds.length} tracks. Adding them to Temp playlist...`);
-              await addToTemp(removedTrackIds);
+              addToTemp(removedTrackIds);
             } else {
               log(`    -> No tracks to remove (playlist size <= 100).`);
             }
           }
+
+          await flushTemp();
         }
 
         // 3. Process Spotify Weekly USA #1 if provided
@@ -168,11 +202,14 @@ export async function POST(request: Request) {
               const isNew = await addTrackToPlaylist(
                 session.accessToken,
                 spotifyNo1Id,
-                spotifyPlaylists.number_ones
+                spotifyPlaylists.number_ones,
+                undefined,
+                await getSnapshot(spotifyPlaylists.number_ones)
               );
               if (isNew) {
                 log("  -> New number one for Spotify USA chart; adding to Temp.");
-                await addToTemp([spotifyNo1Id]);
+                addToTemp([spotifyNo1Id]);
+                await flushTemp();
               } else {
                 log("  -> Song already present in Spotify number ones playlist.");
               }
@@ -188,6 +225,13 @@ export async function POST(request: Request) {
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to update playlists";
         console.error("Error updating playlists:", error);
+        // Best effort: still record in Temp the changes that were already made
+        if (flushPendingTemp) {
+          await flushPendingTemp().catch((flushError) => {
+            console.error("Failed to flush pending Temp tracks:", flushError);
+            log("Warning: could not add the remaining queued tracks to Temp.");
+          });
+        }
         send({ type: "error", error: message });
       } finally {
         controller.close();

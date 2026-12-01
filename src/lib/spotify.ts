@@ -18,30 +18,83 @@ export interface SpotifyPlaylist {
   collaborative: boolean;
 }
 
-// Fetch helper with authorization header
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const MAX_ATTEMPTS = 4;
+const MAX_RETRY_AFTER_MS = 30_000;
+
+// Statuses worth retrying. 429 means the request was rejected outright, and
+// 502/503/504 are gateway errors where Spotify did not process the request, so
+// retrying is safe for writes too. A plain 500 could have been partially applied,
+// so only GETs retry on it.
+const RETRYABLE_STATUSES = [429, 502, 503, 504];
+
+function isRetryable(status: number, method: string) {
+  if (RETRYABLE_STATUSES.includes(status)) return true;
+  return status === 500 && method === "GET";
+}
+
+function retryDelayMs(response: Response | null, attempt: number) {
+  const retryAfter = response?.headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (!Number.isNaN(seconds)) {
+      return Math.min(seconds * 1000 + 250, MAX_RETRY_AFTER_MS);
+    }
+  }
+  // Exponential backoff with jitter: ~1s, ~2s, ~4s
+  return 1000 * 2 ** attempt + Math.floor(Math.random() * 500);
+}
+
+// Fetch helper with authorization header. Retries transient Spotify failures
+// (rate limits, 5xx gateway errors, and network errors on reads) with backoff.
 async function spotifyFetch(url: string, accessToken: string, options: RequestInit = {}) {
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     "Content-Type": "application/json",
     ...options.headers,
   };
+  const method = (options.method || "GET").toUpperCase();
 
-  const response = await fetch(url, {
-    cache: "no-store",
-    ...options,
-    headers,
-  });
+  for (let attempt = 0; ; attempt++) {
+    const isLastAttempt = attempt === MAX_ATTEMPTS - 1;
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        cache: "no-store",
+        ...options,
+        headers,
+      });
+    } catch (error) {
+      // Network-level failure. Only retry reads: a write could have landed
+      // before the connection dropped, and retrying it would duplicate it.
+      if (method !== "GET" || isLastAttempt) throw error;
+      const delay = retryDelayMs(null, attempt);
+      console.warn(`Spotify ${method} ${url} network error; retrying in ${delay}ms`, error);
+      await sleep(delay);
+      continue;
+    }
 
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    throw new Error(`Spotify API error (${response.status}): ${response.statusText}. Details: ${errorBody}`);
+    if (!response.ok) {
+      if (!isLastAttempt && isRetryable(response.status, method)) {
+        const delay = retryDelayMs(response, attempt);
+        console.warn(
+          `Spotify ${method} ${url} returned ${response.status}; retrying in ${delay}ms (attempt ${attempt + 1}/${MAX_ATTEMPTS})`
+        );
+        await response.body?.cancel().catch(() => {});
+        await sleep(delay);
+        continue;
+      }
+      const errorBody = await response.text().catch(() => "");
+      throw new Error(`Spotify API error (${response.status}): ${response.statusText}. Details: ${errorBody}`);
+    }
+
+    if (response.status === 204) {
+      return null;
+    }
+
+    return response.json();
   }
-
-  if (response.status === 204) {
-    return null;
-  }
-
-  return response.json();
 }
 
 // Fetch all playlists for the current user (paginated)
@@ -62,8 +115,6 @@ export async function getPlaylists(accessToken: string): Promise<SpotifyPlaylist
 export async function getPlaylist(accessToken: string, playlistId: string): Promise<SpotifyPlaylist> {
   return spotifyFetch(`https://api.spotify.com/v1/playlists/${playlistId}`, accessToken);
 }
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Fetch all tracks in a playlist (paginated using data.next)
 export async function getPlaylistTracks(accessToken: string, playlistId: string): Promise<SpotifyTrack[]> {
@@ -273,18 +324,30 @@ export async function reorderPlaylistTracks(
 
 
 // Add/Position a track in a playlist (exact implementation of add_track_to_playlist from client.py)
+//
+// `currentTracks` is an optional caller-owned snapshot of the playlist. When given,
+// it is used instead of re-fetching the playlist, and is updated in place to mirror
+// the write so it can be reused for the next call against the same playlist.
 export async function addTrackToPlaylist(
   accessToken: string,
   trackId: string,
   playlistId: string,
-  position?: number
+  position?: number,
+  currentTracks?: SpotifyTrack[]
 ): Promise<boolean> {
   const trackUri = `spotify:track:${trackId}`;
-  
-  // 1. Fetch current tracks in target playlist
-  const currentTracks = await getPlaylistTracks(accessToken, playlistId);
-  const trackIds = currentTracks.map((t) => t.id);
-  const trackIndex = trackIds.indexOf(trackId);
+
+  // 1. Fetch current tracks in target playlist (unless the caller supplied them)
+  const tracks = currentTracks ?? (await getPlaylistTracks(accessToken, playlistId));
+  const trackIndex = tracks.findIndex((t) => t.id === trackId);
+  const newEntry: SpotifyTrack = {
+    id: trackId,
+    title: "",
+    artists: [],
+    uri: trackUri,
+    added_at: new Date().toISOString(),
+    position: -1,
+  };
 
   if (position !== undefined) {
     // Track is already present in the playlist at the requested position
@@ -303,6 +366,8 @@ export async function addTrackToPlaylist(
           position: position,
         }),
       });
+      // Spotify clamps an out-of-range position to the end of the playlist
+      tracks.splice(Math.min(position, tracks.length), 0, newEntry);
       return true;
     }
 
@@ -319,6 +384,11 @@ export async function addTrackToPlaylist(
         range_length: 1,
       }),
     });
+    // Mirror Spotify's semantics: insert_before indexes the pre-move list,
+    // so moving an item down lands it one slot above insert_before.
+    const [moved] = tracks.splice(trackIndex, 1);
+    const destination = position > trackIndex ? position - 1 : position;
+    tracks.splice(Math.min(destination, tracks.length), 0, moved);
     return false;
   }
 
@@ -335,17 +405,22 @@ export async function addTrackToPlaylist(
       uris: [trackUri],
     }),
   });
+  tracks.push(newEntry);
   return true;
 }
 
 // Remove tracks starting from a certain index (implementation of remove_playlist_tracks from client.py)
+//
+// `currentTracks` works as in addTrackToPlaylist: when given it is used instead of
+// re-fetching, and is updated in place to reflect the removal.
 export async function removePlaylistTracks(
   accessToken: string,
   playlistId: string,
-  startIndex: number = 0
+  startIndex: number = 0,
+  currentTracks?: SpotifyTrack[]
 ): Promise<string[]> {
-  const currentTracks = await getPlaylistTracks(accessToken, playlistId);
-  const tracksToProcess = currentTracks.slice(startIndex);
+  const tracks = currentTracks ?? (await getPlaylistTracks(accessToken, playlistId));
+  const tracksToProcess = tracks.slice(startIndex);
   
   if (tracksToProcess.length === 0) {
     console.log("No tracks to delete");
@@ -370,7 +445,20 @@ export async function removePlaylistTracks(
     });
   }
 
+  // DELETE by URI removes every occurrence, including any earlier in the playlist
+  const removedUris = new Set(trackUris);
+  const remaining = tracks.filter((t) => !removedUris.has(t.uri));
+  tracks.splice(0, tracks.length, ...remaining);
+
   return trackIds;
+}
+
+// Remove every track from a playlist with a single request
+export async function clearPlaylist(accessToken: string, playlistId: string): Promise<void> {
+  await spotifyFetch(`https://api.spotify.com/v1/playlists/${playlistId}/tracks`, accessToken, {
+    method: "PUT",
+    body: JSON.stringify({ uris: [] }),
+  });
 }
 
 // Copy tracks to target playlist (implementation of copy_tracks_to_playlist from client.py)
