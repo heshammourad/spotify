@@ -86,24 +86,35 @@ export async function POST(request: Request) {
           return tracks;
         };
 
-        // Queue tracks for Temp, skipping any already there (or queued earlier in this run).
-        // The queue is written in batches by flushTemp() rather than one request per song.
-        const pendingTemp: string[] = [];
-        const addToTemp = (trackIds: string[]) => {
-          const toAdd = trackIds.filter((id) => {
+        // Queue tracks for Temp in groups; flushTemp() writes them in batches, in this
+        // order: tracks trimmed from top_tens, then new #1s, then new top_tens entries.
+        // Duplicates are dropped at flush time, so a song that is both a new #1 and new
+        // in top_tens lands in the #1 group (the earliest group it appears in).
+        const pendingTemp = {
+          removed: [] as string[],
+          numberOne: [] as string[],
+          newTopTen: [] as string[],
+        };
+        const addToTemp = (group: keyof typeof pendingTemp, trackIds: string[]) => {
+          pendingTemp[group].push(...trackIds);
+        };
+        const flushTemp = async () => {
+          const queued = [
+            ...pendingTemp.removed.splice(0),
+            ...pendingTemp.numberOne.splice(0),
+            ...pendingTemp.newTopTen.splice(0),
+          ];
+          // Skip tracks already in Temp, or queued earlier in this batch
+          const batch = queued.filter((id) => {
             if (tempTrackIds.has(id)) return false;
             tempTrackIds.add(id);
             return true;
           });
-          const skipped = trackIds.length - toAdd.length;
+          const skipped = queued.length - batch.length;
           if (skipped > 0) {
-            log(`    -> ${skipped} track(s) already in Temp; skipped.`);
+            log(`  ${skipped} track(s) already in Temp; skipped.`);
           }
-          pendingTemp.push(...toAdd);
-        };
-        const flushTemp = async () => {
-          if (pendingTemp.length === 0) return;
-          const batch = pendingTemp.splice(0, pendingTemp.length);
+          if (batch.length === 0) return;
           log(`  Adding ${batch.length} track(s) to Temp playlist...`);
           await addTracksInBatches(
             session.accessToken,
@@ -143,7 +154,7 @@ export async function POST(request: Request) {
 
               if (isNewInPlaylist) {
                 log(`    -> New song in top_tens; adding to Temp playlist.`);
-                addToTemp([song.spotifyId]);
+                addToTemp("newTopTen", [song.spotifyId]);
               }
             }
 
@@ -162,7 +173,7 @@ export async function POST(request: Request) {
 
               if (isNewInNumberOnes) {
                 log(`    -> New in number_ones; adding to Temp playlist.`);
-                addToTemp([song.spotifyId]);
+                addToTemp("numberOne", [song.spotifyId]);
               }
             }
           }
@@ -183,7 +194,7 @@ export async function POST(request: Request) {
 
             if (removedTrackIds.length > 0) {
               log(`    -> Removed ${removedTrackIds.length} tracks. Adding them to Temp playlist...`);
-              addToTemp(removedTrackIds);
+              addToTemp("removed", removedTrackIds);
             } else {
               log(`    -> No tracks to remove (playlist size <= 100).`);
             }
@@ -208,7 +219,7 @@ export async function POST(request: Request) {
               );
               if (isNew) {
                 log("  -> New number one for Spotify USA chart; adding to Temp.");
-                addToTemp([spotifyNo1Id]);
+                addToTemp("numberOne", [spotifyNo1Id]);
                 await flushTemp();
               } else {
                 log("  -> Song already present in Spotify number ones playlist.");
