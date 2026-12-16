@@ -79,7 +79,7 @@ export function CustomConfirmationDialog({ dialog, onClose }: CustomConfirmation
             <h3 style={{ fontSize: "1.25rem", fontWeight: 700, margin: 0, color: "#fff" }}>
               {dialog.title}
             </h3>
-            <p style={{ fontSize: "0.9rem", color: "var(--text-secondary)", margin: 0, lineHeight: "1.5" }}>
+            <p style={{ fontSize: "0.9rem", color: "var(--text-secondary)", margin: 0, lineHeight: "1.5", whiteSpace: "pre-line" }}>
               {dialog.message}
             </p>
           </div>

@@ -4,7 +4,7 @@ import "./globals.css";
 import { getSession } from "@/lib/session";
 import Link from "next/link";
 import Image from "next/image";
-import { Music, RefreshCw, LogOut, Disc } from "lucide-react";
+import { Music, RefreshCw, LogOut, Disc, Trophy } from "lucide-react";
 import { BASE_PATH } from "@/lib/config";
 
 const inter = Inter({
@@ -43,6 +43,10 @@ export default async function RootLayout({
                 <Link href="/update-charts" className="nav-link" id="nav-charts">
                   <RefreshCw size={16} style={{ display: "inline", marginRight: "6px", verticalAlign: "middle" }} />
                   Update Charts
+                </Link>
+                <Link href="/year-end-charts" className="nav-link" id="nav-year-end">
+                  <Trophy size={16} style={{ display: "inline", marginRight: "6px", verticalAlign: "middle" }} />
+                  Year-End
                 </Link>
                 
                 <div className="user-profile-badge" id="user-badge">

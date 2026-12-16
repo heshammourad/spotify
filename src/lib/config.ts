@@ -87,3 +87,23 @@ export const BILLBOARD_CHARTS = [
   { id: "hot-mainstream-rock-tracks", name: "Mainstream Rock Airplay", maxSongs: 10 },
   { id: "r-and-b-songs", name: "Hot R&B Songs", maxSongs: 10 }
 ];
+
+/**
+ * Billboard year-end song charts saved as one playlist per year, named
+ * "<year> Year-End <playlistName>" to match the 2023–2025 playlists.
+ *
+ * `id` is Billboard's year-end slug, which often differs from the weekly
+ * chart's slug. Listed in the order the playlists are created, so the newest
+ * year sits in the library in the same order as earlier years.
+ */
+export const YEAR_END_CHARTS = [
+  { id: "adult-pop-songs", playlistName: "Adult Pop Airplay Songs" },
+  { id: "hot-country-songs", playlistName: "Hot Country Songs" },
+  { id: "hot-dance-electronic-songs", playlistName: "Hot Dance/Electronic Songs" },
+  { id: "alternative-songs", playlistName: "Alternative Airplay Songs" },
+  { id: "mainstream-rock-songs-artists", playlistName: "Mainstream Rock Airplay Songs" },
+  { id: "hot-r-and-and-b-songs", playlistName: "Hot R&B Songs" },
+];
+
+export const yearEndPlaylistName = (year: number, playlistName: string) =>
+  `${year} Year-End ${playlistName}`;

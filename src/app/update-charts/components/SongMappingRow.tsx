@@ -8,6 +8,8 @@ import { RequestSong, SpotifySearchResult } from "../types";
 interface SongMappingRowProps {
   chartId: string;
   song: RequestSong;
+  /** Show the last-week rank cell (weekly charts only). Default true. */
+  showPrevRank?: boolean;
   searchQuery: string;
   searchResults: SpotifySearchResult[];
   isSearching: boolean;
@@ -25,6 +27,7 @@ interface SongMappingRowProps {
 export function SongMappingRow({
   chartId,
   song,
+  showPrevRank = true,
   searchQuery,
   searchResults,
   isSearching,
@@ -45,7 +48,7 @@ export function SongMappingRow({
   return (
     <tr style={{ verticalAlign: "top" }}>
       <td style={{ fontWeight: 700, padding: "16px 12px" }}>#{song.rank}</td>
-      <td style={{ color: "var(--text-muted)", padding: "16px 12px" }}>({song.lw})</td>
+      {showPrevRank && <td style={{ color: "var(--text-muted)", padding: "16px 12px" }}>({song.lw})</td>}
       <td style={{ padding: "16px 12px" }}>
         <div>
           <div style={{ fontWeight: 600, fontSize: "0.95rem" }}>{song.title}</div>
