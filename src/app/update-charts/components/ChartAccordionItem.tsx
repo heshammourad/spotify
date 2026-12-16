@@ -1,11 +1,21 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { Disc, ChevronUp, ChevronDown, AlertTriangle } from "lucide-react";
 import { RequestChart, RequestSong, SpotifySearchResult } from "../types";
 import { SongMappingRow } from "./SongMappingRow";
 
 interface ChartAccordionItemProps {
-  chart: RequestChart;
+  chart: Pick<RequestChart, "id" | "name" | "songs" | "error" | "stale"> &
+    Partial<Pick<RequestChart, "date" | "dbDate" | "isUpToDate">>;
+  /** Replaces the default "<name> | <chart date>" heading. */
+  title?: ReactNode;
+  /** Replaces the default "Database Synced Date" line. */
+  subtitle?: ReactNode;
+  /** Replaces the default "Up to Date" / "Pending Sync" badge. */
+  statusBadge?: ReactNode;
+  /** Show the last-week rank column (weekly charts only). Default true. */
+  showPrevRank?: boolean;
   isExpanded: boolean;
   onToggleExpanded: () => void;
   searchQueries: Record<string, string>;
@@ -24,6 +34,10 @@ interface ChartAccordionItemProps {
 
 export function ChartAccordionItem({
   chart,
+  title,
+  subtitle,
+  statusBadge,
+  showPrevRank = true,
   isExpanded,
   onToggleExpanded,
   searchQueries,
@@ -40,7 +54,7 @@ export function ChartAccordionItem({
   onClearSearchResults,
 }: ChartAccordionItemProps) {
   // Format date helper
-  const formatDate = (dateStr: string) => {
+  const formatDate = (dateStr: string | undefined) => {
     if (!dateStr) return "-";
     if (dateStr === "Never updated") return dateStr;
 
@@ -105,23 +119,32 @@ export function ChartAccordionItem({
           </div>
           <div>
             <h3 style={{ fontSize: "1.1rem" }}>
-              {chart.name} <span style={{ color: "var(--text-muted)", fontWeight: "normal" }}>|</span>{" "}
-              {formatDate(chart.date)}
+              {title ?? (
+                <>
+                  {chart.name} <span style={{ color: "var(--text-muted)", fontWeight: "normal" }}>|</span>{" "}
+                  {formatDate(chart.date)}
+                </>
+              )}
             </h3>
             <p style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginTop: "2px" }}>
-              Database Synced Date: <span style={{ color: "#fff" }}>{formatDate(chart.dbDate)}</span>
+              {subtitle ?? (
+                <>
+                  Database Synced Date: <span style={{ color: "#fff" }}>{formatDate(chart.dbDate)}</span>
+                </>
+              )}
             </p>
           </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-          {chart.isUpToDate ? (
-            <span className="badge badge-success">Up to Date</span>
-          ) : (
-            <span className="badge" style={{ background: "rgba(240, 173, 78, 0.15)", color: "#f0ad4e" }}>
-              Pending Sync
-            </span>
-          )}
+          {statusBadge ??
+            (chart.isUpToDate ? (
+              <span className="badge badge-success">Up to Date</span>
+            ) : (
+              <span className="badge" style={{ background: "rgba(240, 173, 78, 0.15)", color: "#f0ad4e" }}>
+                Pending Sync
+              </span>
+            ))}
 
           {unmappedCountInChart > 0 && <span className="badge badge-danger">{unmappedCountInChart} unmapped</span>}
 
@@ -161,7 +184,7 @@ export function ChartAccordionItem({
                 <thead>
                   <tr>
                     <th style={{ width: "60px" }}>Rank</th>
-                    <th style={{ width: "80px" }}>Prev</th>
+                    {showPrevRank && <th style={{ width: "80px" }}>Prev</th>}
                     <th>Song</th>
                     <th style={{ width: "260px" }}>Spotify Mapping</th>
                     <th style={{ width: "120px" }}>Action</th>
@@ -175,6 +198,7 @@ export function ChartAccordionItem({
                         key={songKey}
                         chartId={chart.id}
                         song={song}
+                        showPrevRank={showPrevRank}
                         searchQuery={searchQueries[songKey] || ""}
                         searchResults={searchResults[songKey] || []}
                         isSearching={searching[songKey] || false}

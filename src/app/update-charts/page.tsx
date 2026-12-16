@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState } from "react";
 import { useFetchData } from "@/hooks/useFetchData";
 import { AlertTriangle } from "lucide-react";
 import CircularProgress from "@mui/material/CircularProgress";
-import { RequestChart, RequestSong, SpotifySearchResult } from "./types";
+import { RequestChart } from "./types";
+import { useSongMapping } from "./useSongMapping";
 import { ToastNotification, ToastState } from "@/components/ToastNotification";
 import { ChartAccordionItem } from "./components/ChartAccordionItem";
 import { SyncActionPanel } from "./components/SyncActionPanel";
@@ -19,12 +20,6 @@ export default function UpdateChartsPage() {
 
   // Accordion expanded states
   const [expandedCharts, setExpandedCharts] = useState<Record<string, boolean>>({});
-
-  // Search Spotify states
-  const [searchQueries, setSearchQueries] = useState<Record<string, string>>({});
-  const [searchResults, setSearchResults] = useState<Record<string, SpotifySearchResult[]>>({});
-  const [searching, setSearching] = useState<Record<string, boolean>>({});
-  const [manualLinks, setManualLinks] = useState<Record<string, string>>({});
 
   // Spotify USA Number One state
   const [spotifyNumberOne, setSpotifyNumberOne] = useState("");
@@ -65,6 +60,24 @@ export default function UpdateChartsPage() {
     }, 4500);
   };
 
+  const {
+    searchQueries,
+    setSearchQueries,
+    searchResults,
+    searching,
+    manualLinks,
+    setManualLinks,
+    prefillSearchQueries,
+    clearSearchResults,
+    handleSearchSong,
+    handleMapSong,
+    handleManualMap,
+    handleSkipSong,
+    handleResetMapping,
+    unresolvedSongsCount,
+    attentionSongs,
+  } = useSongMapping(charts, setCharts, showNotification);
+
   // Fetch charts & mapping status
   const fetchCharts = async (showToast = false) => {
     try {
@@ -83,18 +96,11 @@ export default function UpdateChartsPage() {
 
       // Initialize expanded state (collapsed by default)
       const initialExpanded: Record<string, boolean> = {};
-      const newSearchQueries = { ...searchQueries };
       data.charts?.forEach((c: RequestChart) => {
         initialExpanded[c.id] = false;
-
-        // Pre-fill search inputs for each song
-        c.songs.forEach((song) => {
-          const songKey = `${c.id}-${song.rank}`;
-          newSearchQueries[songKey] = `${song.title} ${song.artist}`;
-        });
       });
       setExpandedCharts(initialExpanded);
-      setSearchQueries(newSearchQueries);
+      prefillSearchQueries(data.charts || []);
 
       if (showToast) {
         showNotification("success", "Billboard charts refetched and database sync checked.");
@@ -113,192 +119,6 @@ export default function UpdateChartsPage() {
   const toggleChartExpanded = (chartId: string) => {
     setExpandedCharts((prev) => ({ ...prev, [chartId]: !prev[chartId] }));
   };
-
-  // Search Spotify for a song
-  const handleSearchSong = async (chartId: string, song: RequestSong) => {
-    const songKey = `${chartId}-${song.rank}`;
-    const query = searchQueries[songKey] || `${song.title} ${song.artist}`;
-
-    setSearching((prev) => ({ ...prev, [songKey]: true }));
-    try {
-      const res = await fetch(`${BASE_PATH}/api/charts/search?q=${encodeURIComponent(query)}`);
-      if (!res.ok) {
-        throw new Error(`Search failed: ${res.statusText}`);
-      }
-      const data = await res.json();
-      setSearchResults((prev) => ({ ...prev, [songKey]: data.results || [] }));
-
-      if (data.results?.length === 0) {
-        showNotification("warning", "No matches found on Spotify. Try editing the search query.");
-      }
-    } catch (err) {
-      console.error(err);
-      const message = err instanceof Error ? err.message : "Search failed.";
-      showNotification("error", message);
-    } finally {
-      setSearching((prev) => ({ ...prev, [songKey]: false }));
-    }
-  };
-
-  // Map song (save mapping to DB and update state)
-  const handleMapSong = async (chartId: string, song: RequestSong, spotifyId: string) => {
-    const songKey = `${chartId}-${song.rank}`;
-
-    try {
-      const res = await fetch(`${BASE_PATH}/api/charts/map`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          id: spotifyId,
-          title: song.title,
-          artists: song.artist,
-        }),
-      });
-
-      if (!res.ok) {
-        throw new Error(`Mapping failed: ${res.statusText}`);
-      }
-
-      // Update state locally for all matching songs across all charts
-      setCharts((prevCharts) =>
-        prevCharts.map((c) => ({
-          ...c,
-          songs: c.songs.map((s) => {
-            if (
-              s.title.toLowerCase().trim() === song.title.toLowerCase().trim() &&
-              s.artist.toLowerCase().trim() === song.artist.toLowerCase().trim()
-            ) {
-              return { ...s, spotifyId, isMapped: true };
-            }
-            return s;
-          }),
-        }))
-      );
-
-      // Clean search results
-      setSearchResults((prev) => {
-        const copy = { ...prev };
-        delete copy[songKey];
-        return copy;
-      });
-
-      showNotification("success", `Mapped "${song.title}" to Spotify ID ${spotifyId}`);
-    } catch (err) {
-      console.error(err);
-      const message = err instanceof Error ? err.message : "Failed to map song.";
-      showNotification("error", message);
-    }
-  };
-
-  // Map manually pasted URL
-  const handleManualMap = async (chartId: string, song: RequestSong) => {
-    const songKey = `${chartId}-${song.rank}`;
-    const link = manualLinks[songKey];
-
-    if (!link) {
-      showNotification("warning", "Please paste a valid Spotify track link or ID first.");
-      return;
-    }
-
-    // Extract ID (e.g. from URL https://open.spotify.com/track/4PTG3Z6ehGkBF3IGqjVvxR?si=...)
-    const match = link.match(/track\/([a-zA-Z0-9]{22})/);
-    const spotifyId = match ? match[1] : link.trim();
-
-    if (spotifyId.length !== 22) {
-      showNotification("error", "Invalid Spotify Track ID. Must be 22 characters or a valid share link.");
-      return;
-    }
-
-    await handleMapSong(chartId, song, spotifyId);
-    setManualLinks((prev) => ({ ...prev, [songKey]: "" }));
-  };
-
-  // Skip a song (stores empty mapping or sets isMapped to true with null id)
-  const handleSkipSong = (chartId: string, song: RequestSong) => {
-    setCharts((prevCharts) =>
-      prevCharts.map((c) => ({
-        ...c,
-        songs: c.songs.map((s) => {
-          if (
-            s.title.toLowerCase().trim() === song.title.toLowerCase().trim() &&
-            s.artist.toLowerCase().trim() === song.artist.toLowerCase().trim()
-          ) {
-            return { ...s, spotifyId: "", isMapped: true }; // Empty string ID means skipped/unavailable
-          }
-          return s;
-        }),
-      }))
-    );
-    showNotification("info", `Skipped track "${song.title}". It will not be added to playlists.`);
-  };
-
-  // Reset/Change mapping
-  const handleResetMapping = (chartId: string, song: RequestSong) => {
-    setCharts((prevCharts) =>
-      prevCharts.map((c) => ({
-        ...c,
-        songs: c.songs.map((s) => {
-          if (
-            s.title.toLowerCase().trim() === song.title.toLowerCase().trim() &&
-            s.artist.toLowerCase().trim() === song.artist.toLowerCase().trim()
-          ) {
-            return { ...s, spotifyId: null, isMapped: false };
-          }
-          return s;
-        }),
-      }))
-    );
-  };
-
-  // Check if all songs across all charts are resolved
-  const unresolvedSongsCount = useMemo(() => {
-    let count = 0;
-    charts.forEach((c) => {
-      c.songs.forEach((s) => {
-        if (!s.isMapped) count++;
-      });
-    });
-    return count;
-  }, [charts]);
-
-  // Deduplicated tracks needing attention
-  const attentionSongs = useMemo(() => {
-    const songMap = new Map<
-      string,
-      {
-        song: RequestSong;
-        charts: { id: string; name: string }[];
-        stateKey: string;
-        representativeChartId: string;
-      }
-    >();
-
-    charts.forEach((chart) => {
-      chart.songs.forEach((song) => {
-        if (!song.isMapped) {
-          const key = `${song.title.toLowerCase().trim()}|${song.artist.toLowerCase().trim()}`;
-          if (!songMap.has(key)) {
-            const stateKey = `${chart.id}-${song.rank}`;
-            songMap.set(key, {
-              song,
-              charts: [{ id: chart.id, name: chart.name }],
-              stateKey,
-              representativeChartId: chart.id,
-            });
-          } else {
-            const currentItem = songMap.get(key)!;
-            if (!currentItem.charts.some((c) => c.id === chart.id)) {
-              currentItem.charts.push({ id: chart.id, name: chart.name });
-            }
-          }
-        }
-      });
-    });
-
-    return Array.from(songMap.values());
-  }, [charts]);
 
   // Execute playlists update
   const handleExecuteUpdate = async () => {
@@ -490,13 +310,7 @@ export default function UpdateChartsPage() {
                     onMapSong={handleMapSong}
                     onManualMap={handleManualMap}
                     onSkipSong={handleSkipSong}
-                    onClearSearchResults={(key) =>
-                      setSearchResults((prev) => {
-                        const copy = { ...prev };
-                        delete copy[key];
-                        return copy;
-                      })
-                    }
+                    onClearSearchResults={clearSearchResults}
                   />
                 ))}
               </tbody>
@@ -525,13 +339,7 @@ export default function UpdateChartsPage() {
               onManualMap={handleManualMap}
               onSkipSong={handleSkipSong}
               onResetMapping={handleResetMapping}
-              onClearSearchResults={(songKey) =>
-                setSearchResults((prev) => {
-                  const copy = { ...prev };
-                  delete copy[songKey];
-                  return copy;
-                })
-              }
+              onClearSearchResults={clearSearchResults}
             />
           ))}
         </div>

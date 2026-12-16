@@ -111,6 +111,23 @@ export async function getPlaylists(accessToken: string): Promise<SpotifyPlaylist
   return playlists;
 }
 
+// Create a playlist owned by the signed-in user. Spotify removed
+// POST /users/{user_id}/playlists in February 2026; /me/playlists replaces it.
+export async function createPlaylist(
+  accessToken: string,
+  name: string,
+  options: { description?: string; public?: boolean } = {}
+): Promise<SpotifyPlaylist> {
+  return spotifyFetch("https://api.spotify.com/v1/me/playlists", accessToken, {
+    method: "POST",
+    body: JSON.stringify({
+      name,
+      description: options.description ?? "",
+      public: options.public ?? true,
+    }),
+  });
+}
+
 // Fetch playlist details
 export async function getPlaylist(accessToken: string, playlistId: string): Promise<SpotifyPlaylist> {
   return spotifyFetch(`https://api.spotify.com/v1/playlists/${playlistId}`, accessToken);

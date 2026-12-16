@@ -11,6 +11,8 @@ A personal Next.js (App Router) web app for managing Spotify playlists and synci
 - **`/playlists`** — browse the signed-in user's playlists, view/reorder tracks, copy tracks between playlists (with optional duplicate handling), remove duplicates, and "smart order" (artist-separation shuffle).
 - **`/update-charts`** — scrape current Billboard charts, map chart songs to Spotify track IDs (via a local song cache + Spotify search), and push updates (new #1s, top-10s) into a fixed set of curated Spotify playlists.
 
+- **`/year-end-charts`** — scrape a year's Billboard year-end genre charts (`YEAR_END_CHARTS` in `config.ts`), match songs with the same song cache/search flow (shared via `src/app/update-charts/useSongMapping.ts`, plus an auto-match for exact title + lead-artist hits from `src/lib/songMatch.ts`), and create one public `"<year> Year-End <chart>"` playlist per chart. Year-end slugs differ from the weekly ones, and Billboard redirects a wrong slug to the weekly chart, so `fetchYearEndChart` checks the final URL.
+
 There is no test suite and no separate backend — API routes under `src/app/api/**` are the entire server side, called from client components via `fetch`.
 
 ## Commands
