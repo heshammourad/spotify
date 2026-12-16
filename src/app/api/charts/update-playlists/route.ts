@@ -174,6 +174,8 @@ export async function POST(request: Request) {
               if (isNewInNumberOnes) {
                 log(`    -> New in number_ones; adding to Temp playlist.`);
                 addToTemp("numberOne", [song.spotifyId]);
+              } else {
+                log(`    -> Already in number_ones playlist; not adding to Temp.`);
               }
             }
           }
