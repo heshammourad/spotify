@@ -131,16 +131,27 @@ export async function addSong(id: string, title: string, artists: string): Promi
   const cleanTitle = title.trim();
   const cleanArtists = artists.trim();
 
+  // Rows are keyed by track ID, so re-matching a song (e.g. swapping an
+  // unplayable version) would otherwise leave the old row behind for
+  // searchSong to keep finding. Drop the song's other matches first.
   if (db.type === "postgres") {
     await db.client.query(
-      `INSERT INTO songs(id, title, artists) 
+      "DELETE FROM songs WHERE LOWER(title) = LOWER($1) AND LOWER(artists) = LOWER($2) AND id <> $3",
+      [cleanTitle, cleanArtists, cleanId]
+    );
+    await db.client.query(
+      `INSERT INTO songs(id, title, artists)
        VALUES($1, $2, $3) 
        ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, artists = EXCLUDED.artists`,
       [cleanId, cleanTitle, cleanArtists]
     );
   } else {
     await db.client.run(
-      `INSERT INTO songs(id, title, artists) 
+      "DELETE FROM songs WHERE LOWER(title) = LOWER(?) AND LOWER(artists) = LOWER(?) AND id <> ?",
+      [cleanTitle, cleanArtists, cleanId]
+    );
+    await db.client.run(
+      `INSERT INTO songs(id, title, artists)
        VALUES(?, ?, ?) 
        ON CONFLICT (id) DO UPDATE SET title = excluded.title, artists = excluded.artists`,
       [cleanId, cleanTitle, cleanArtists]
