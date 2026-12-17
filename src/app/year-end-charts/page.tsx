@@ -33,6 +33,14 @@ const YEARS = Array.from({ length: CURRENT_YEAR - 2000 + 1 }, (_, i) => CURRENT_
 
 const playlistUrl = (id: string) => `https://open.spotify.com/playlist/${id}`;
 
+/** Track IDs in chart order, minus skipped songs. */
+const trackIdsOf = (chart: YearEndChart) =>
+  [...chart.songs].sort((a, b) => a.rank - b.rank).flatMap((s) => (s.spotifyId ? [s.spotifyId] : []));
+
+/** What each saved chart's playlist was loaded or last written with, keyed by chart ID. */
+const snapshotSaved = (charts: YearEndChart[]) =>
+  Object.fromEntries(charts.filter((c) => c.existingPlaylist).map((c) => [c.id, trackIdsOf(c).join(",")]));
+
 export default function YearEndChartsPage() {
   const [year, setYear] = useState(CURRENT_YEAR);
   const [charts, setCharts] = useState<YearEndChart[]>([]);
@@ -42,6 +50,8 @@ export default function YearEndChartsPage() {
 
   const [creating, setCreating] = useState(false);
   const [results, setResults] = useState<YearEndCreateResult[] | null>(null);
+  const [savedTracks, setSavedTracks] = useState<Record<string, string>>({});
+  const [updatingChart, setUpdatingChart] = useState<string | null>(null);
 
   const [dialog, setDialog] = useState<{
     isOpen: boolean;
@@ -73,6 +83,7 @@ export default function YearEndChartsPage() {
 
       const loaded: YearEndChart[] = data.charts || [];
       setCharts(loaded);
+      setSavedTracks(snapshotSaved(loaded));
       setExpandedCharts({});
       mapping.prefillSearchQueries(loaded);
     } catch (err) {
@@ -93,8 +104,16 @@ export default function YearEndChartsPage() {
   // Charts that still need a playlist this year. Matching only matters for these.
   const toCreate = charts.filter((c) => c.published && !c.existingPlaylist && c.songs.length > 0);
   const unresolvedToCreate = toCreate.reduce((n, c) => n + c.songs.filter((s) => !s.isMapped).length, 0);
+  // Saved charts whose songs were re-matched since loading (e.g. to swap an
+  // unplayable version): their playlists can be rewritten in place.
+  const changedSaved = charts.filter(
+    (c) =>
+      c.existingPlaylist &&
+      savedTracks[c.id] !== undefined &&
+      (c.songs.some((s) => !s.isMapped) || trackIdsOf(c).join(",") !== savedTracks[c.id])
+  );
   const attentionSongs = mapping.attentionSongs.filter((a) =>
-    a.charts.some((c) => toCreate.some((t) => t.id === c.id))
+    a.charts.some((c) => toCreate.some((t) => t.id === c.id) || changedSaved.some((t) => t.id === c.id))
   );
   const unpublished = charts.filter((c) => !c.published && !c.error);
 
@@ -124,8 +143,7 @@ export default function YearEndChartsPage() {
           year,
           charts: toCreate.map((c) => ({
             id: c.id,
-            // Chart order, minus skipped songs
-            trackIds: [...c.songs].sort((a, b) => a.rank - b.rank).flatMap((s) => (s.spotifyId ? [s.spotifyId] : [])),
+            trackIds: trackIdsOf(c),
           })),
         }),
       });
@@ -138,12 +156,12 @@ export default function YearEndChartsPage() {
       setResults(created);
 
       // Reflect the new playlists so the page doesn't offer to create them again.
-      setCharts((prev) =>
-        prev.map((c) => {
-          const r = created.find((x) => x.id === c.id && x.playlistId && x.status !== "failed");
-          return r ? { ...c, existingPlaylist: { id: r.playlistId!, trackCount: r.trackCount ?? null } } : c;
-        })
-      );
+      const next = charts.map((c) => {
+        const r = created.find((x) => x.id === c.id && x.playlistId && x.status !== "failed");
+        return r ? { ...c, existingPlaylist: { id: r.playlistId!, trackCount: r.trackCount ?? null } } : c;
+      });
+      setCharts(next);
+      setSavedTracks((prev) => ({ ...snapshotSaved(next), ...prev }));
 
       const failed = created.filter((r) => r.status === "failed");
       if (failed.length > 0) {
@@ -156,6 +174,34 @@ export default function YearEndChartsPage() {
       showNotification("error", err instanceof Error ? err.message : "Failed to create playlists.");
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleUpdate = async (chart: YearEndChart) => {
+    const trackIds = trackIdsOf(chart);
+    setUpdatingChart(chart.id);
+    try {
+      const res = await fetch(`${BASE_PATH}/api/year-end/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ year, chartId: chart.id, trackIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to update playlist: ${res.statusText}`);
+      }
+      setSavedTracks((prev) => ({ ...prev, [chart.id]: trackIds.join(",") }));
+      setCharts((prev) =>
+        prev.map((c) =>
+          c.id === chart.id ? { ...c, existingPlaylist: { id: data.playlistId, trackCount: data.trackCount ?? null } } : c
+        )
+      );
+      showNotification("success", `Updated ${chart.playlistName} (${data.trackCount} songs).`);
+    } catch (err) {
+      console.error(err);
+      showNotification("error", err instanceof Error ? err.message : "Failed to update playlist.");
+    } finally {
+      setUpdatingChart(null);
     }
   };
 
@@ -194,7 +240,7 @@ export default function YearEndChartsPage() {
     );
   };
 
-  const busy = loading || creating || !!mapping.autoMatchProgress;
+  const busy = loading || creating || !!updatingChart || !!mapping.autoMatchProgress;
 
   return (
     <div className="animated-fade-in" style={{ display: "flex", flexDirection: "column", gap: "24px" }} id="year-end-page">
@@ -365,6 +411,45 @@ export default function YearEndChartsPage() {
       )}
 
       {/* Create */}
+      {/* Saved playlists with changed matches */}
+      {!loading && !error && changedSaved.length > 0 && (
+        <div className="glass-panel" style={{ display: "flex", flexDirection: "column", gap: "16px" }} id="year-end-update-panel">
+          <div>
+            <h2 style={{ fontSize: "1.25rem", fontWeight: 700 }}>Update Saved Playlists</h2>
+            <p style={{ color: "var(--text-secondary)", fontSize: "0.9rem", marginTop: "4px" }}>
+              You changed matches on charts that are already saved. Updating rewrites the playlist with the current
+              matches, in chart order.
+            </p>
+          </div>
+          <ul style={{ display: "flex", flexDirection: "column", gap: "10px", listStyle: "none", padding: 0 }}>
+            {changedSaved.map((c) => {
+              const unmapped = c.songs.filter((s) => !s.isMapped).length;
+              return (
+                <li key={c.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                  <span>
+                    {c.playlistName}
+                    {unmapped > 0 && (
+                      <span style={{ color: "var(--text-secondary)", fontSize: "0.85rem" }}>
+                        {" "}
+                        · match or skip {unmapped} song{unmapped === 1 ? "" : "s"} first
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => handleUpdate(c)}
+                    disabled={busy || unmapped > 0}
+                    id={`update-year-end-${c.id}`}
+                  >
+                    {updatingChart === c.id ? <CircularProgress size={16} color="inherit" /> : "Update Playlist"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
       {!loading && !error && (toCreate.length > 0 || results) && (
         <div className="glass-panel" style={{ display: "flex", flexDirection: "column", gap: "16px" }} id="year-end-create-panel">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px", flexWrap: "wrap" }}>
